@@ -38,6 +38,7 @@ set(PAGE_SIZE
     ${DEFAULT_PAGE_SIZE}
     CACHE STRING "The assumed page size (bytes)")
 option(EXP_TUNING_TARGETS "Generate tuning targets" OFF)
+option(PROFILE_MEMORY "Print the resident memory after graph loading and the peak during each SSSP run" OFF)
 if(EXP_TUNING_TARGETS)
   set(EXP_TUNING_POP_PQS
       "1;2;4;8"

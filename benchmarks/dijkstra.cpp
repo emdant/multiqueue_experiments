@@ -4,6 +4,10 @@
 #include "util/termination_detection.hpp"
 #include "util/thread_coordination.hpp"
 
+#ifdef PROFILE_MEMORY
+#include "util/memory.h"
+#endif
+
 #include <algorithm>
 #include <cstdint>
 #include <cxxopts.hpp>
@@ -99,7 +103,7 @@ struct AtomicDistance {
 
 struct SharedData {
     WGraph& graph;
-    std::vector<AtomicDistance> distances;
+    std::vector<AtomicDistance>& distances;
     termination_detection::TerminationDetection termination_detection;
     std::atomic_llong missing_nodes{0};
 };
@@ -172,10 +176,8 @@ void process_node(node_type const& node, handle_type& handle, Counter& counter, 
     return counter;
 }
 
-void run_benchmark(WGraph& g, Settings const& settings) {
-    SharedData shared_data{g, {}, termination_detection::TerminationDetection(settings.num_threads)};
-
-    shared_data.distances = std::vector<AtomicDistance>(shared_data.graph.num_nodes());
+void run_benchmark(WGraph& g, Settings const& settings, std::vector<AtomicDistance>& distances) {
+    SharedData shared_data{g, distances, termination_detection::TerminationDetection(settings.num_threads)};
 
     std::vector<Counter> thread_counter(static_cast<std::size_t>(settings.num_threads));
     auto pq = pq_type(settings.num_threads, shared_data.graph.num_nodes(), settings.pq_settings);
@@ -282,15 +284,49 @@ int main(int argc, char* argv[]) {
         g.ReplaceWeights(reader.ReadSerialized());
     }
 
+#ifdef PROFILE_MEMORY
+    memory_profile::trim();
+    memory_profile::print("Graph Bytes", static_cast<int64_t>(g.memory_bytes()));
+    memory_profile::print("Post-Read RSS Bytes", memory_profile::read().rss_bytes);
+
+    // As in MFQ, the distance array is allocated once and is part of the baseline:
+    // each run only resets it, so what a run adds on top is the priority queue.
+    std::vector<AtomicDistance> distances(static_cast<std::size_t>(g.num_nodes()));
+    memory_profile::trim();
+    memory_profile::print("Distances Bytes", static_cast<int64_t>(distances.size() * sizeof(AtomicDistance)));
+    memory_profile::print("Baseline RSS Bytes", memory_profile::read().rss_bytes);
+#endif
+
     SourcePicker<WGraph> sp(g, settings.sources_file.string());
     std::clog << "= Running benchmark =\n";
     for (auto s = 0; s < settings.sources; s++) {
         settings.src = sp.PickNext();
         std::cout << "\nSource: " << settings.src << std::endl;
 
+#ifdef PROFILE_MEMORY
+        // Resident memory before freed heap memory is returned to the OS: the
+        // difference with Pre-Source RSS is what malloc kept from earlier sources.
+        memory_profile::print("Pre-Trim RSS Bytes", memory_profile::read().rss_bytes);
+        memory_profile::trim();
+        if (!memory_profile::reset_peak())
+            std::cerr << "warning: could not reset VmHWM through /proc/self/clear_refs" << std::endl;
+        memory_profile::print("Pre-Source RSS Bytes", memory_profile::read().rss_bytes);
+#endif
+
         for (auto i = 0; i < settings.trials; i++) {
-            run_benchmark(g, settings);
+#ifdef PROFILE_MEMORY
+            for (auto& d : distances)
+                d.value.store(std::numeric_limits<WeightT>::max(), std::memory_order_relaxed);
+#else
+            // Allocated for every run, outside the timed region.
+            std::vector<AtomicDistance> distances(static_cast<std::size_t>(g.num_nodes()));
+#endif
+            run_benchmark(g, settings, distances);
         }
+
+#ifdef PROFILE_MEMORY
+        memory_profile::print("Peak RSS Bytes", memory_profile::read().peak_bytes);
+#endif
     }
     return EXIT_SUCCESS;
 }

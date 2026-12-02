@@ -221,6 +221,16 @@ class CSRGraph {
         return directed_ ? num_edges_ : 2 * num_edges_;
     }
 
+    // Bytes allocated for the CSR arrays (offsets and neighbors, both directions).
+    // An undirected graph shares one set of arrays between the two directions.
+    std::size_t memory_bytes() const {
+        auto index_bytes = static_cast<std::size_t>(num_nodes_ + 1) * sizeof(DestID_*);
+        auto bytes = index_bytes + static_cast<std::size_t>(out_index_[num_nodes_] - out_index_[0]) * sizeof(DestID_);
+        if (directed_)
+            bytes += index_bytes + static_cast<std::size_t>(in_index_[num_nodes_] - in_index_[0]) * sizeof(DestID_);
+        return bytes;
+    }
+
     int64_t out_degree(NodeID_ v) const {
         return out_index_[v + 1] - out_index_[v];
     }
